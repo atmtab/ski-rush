@@ -6,6 +6,9 @@ config/description="Лыжный 3D-спуск по процедурно ген�
 run/main_scene="res://main.tscn"
 config/features=PackedStringArray("4.7", "Mobile")
 config/icon="res://icon.svg"
+config/version="1.0.0"
+config/use_custom_user_dir=true
+config/custom_user_dir_name="SkiRush"
 boot_splash/show_image=false
 boot_splash/bg_color=Color(0.07, 0.1, 0.17, 1)
 

@@ -6,19 +6,25 @@ const C := SkiTrack.CHUNK
 const ROWS := 26
 const VIEW := 330.0
 static var lod := 62.0               # дальше — упрощённые деревья; зависит от качества
+const RACERS: Array[Array] = [["Вы", Color("ff7a24")], ["Лёд", Color("2f7dff")], ["Вихрь", Color("d83fc4")]]   # имя, цвет куртки и ворот
 const NET := 1.9                     # сетка стоит на столько метров за краем трассы
 
 var tr: SkiTrack
 var th: Dictionary
 var chunks := {}            # номер -> {node, hazards, solids}
 var next := -2
+var _steps: Array[Callable] = []   # недостроенное у последнего куска
 var mat: ShaderMaterial
 var seed_value := 0
 var calm := 0
 var last_kind := ""
+var racers := 1                  # больше одного — у каждого гонщика свои ворота
+var precise := false
 
 
-func start(theme: Dictionary, sd: int, length: float) -> void:
+func start(theme: Dictionary, sd: int, length: float, racers_n := 1) -> void:
+	racers = racers_n
+	precise = theme.has("precise")
 	th = theme
 	seed_value = sd
 	tr = SkiTrack.new(theme, sd, length)
@@ -36,10 +42,21 @@ func start(theme: Dictionary, sd: int, length: float) -> void:
 
 
 func update_view(s: float, limit := 1) -> void:
-	while next * C < s + VIEW and limit > 0:
-		_build(next)
-		next += 1
-		limit -= 1
+	# за кадр — один шаг постройки: рельеф, склоны и ловушки не попадают в один кадр
+	while limit > 0:
+		if not _steps.is_empty():
+			(_steps.pop_front() as Callable).call()
+			if limit > 1:              # загрузка: строим всё сразу
+				continue
+		elif next * C < s + VIEW:
+			_build(next)
+			next += 1
+			if limit > 1:
+				limit -= 1
+				continue
+		break
+	if limit > 1:
+		return
 	for i: int in chunks.keys():
 		if (i + 1) * C < s - 90.0:
 			(chunks[i].node as Node3D).queue_free()
@@ -94,11 +111,22 @@ func _build(ci: int) -> void:
 	add_child(node)
 	var ch := {"node": node, "hazards": [], "solids": [], "nets": []}
 	chunks[ci] = ch
-	var grid := _terrain(node, s0)
 	var r := RandomNumberGenerator.new()
 	r.seed = hash(Vector2i(seed_value, ci))
-	_scenery(ch, r, s0, grid)
-	_layout(ch, r, ci, s0)
+	var grid := PackedVector3Array()
+	var half := ROWS / 2
+	grid = _points(s0, -1, half)
+	_steps = [
+		func() -> void: ch.grid = grid + _points(s0, half, ROWS + 2),
+		func() -> void: _terrain(node, s0, ch.grid),
+		func() -> void:
+			_scenery(ch, r, s0, ch.grid)
+			ch.erase("grid"),
+		func() -> void:
+			_layout(ch, r, ci, s0)
+			if racers > 1 and ci > 1 and s0 + C < tr.length - 5.0:
+				_personal(ch, r, s0),
+	]
 
 
 static var _cols := PackedFloat32Array()
@@ -127,17 +155,24 @@ func _mesh_y(grid: PackedVector3Array, s0: float, d: float, s: float) -> float:
 	return lerpf(lerpf(grid[q].y, grid[q + 1].y, u), lerpf(grid[q + c.size()].y, grid[q + c.size() + 1].y, u), fj - j)
 
 
-func _terrain(node: Node3D, s0: float) -> PackedVector3Array:
+## Точки рельефа, ряды from..to-1
+func _points(s0: float, from: int, to: int) -> PackedVector3Array:
 	var step := C / ROWS
 	var cl := cols()
-	var nc := cl.size()
 	var p := PackedVector3Array()
-	for j in range(-1, ROWS + 2):
+	for j in range(from, to):
 		var s := s0 + j * step
 		var pr := tr.profile(s)
 		var c := pr[SkiTrack.CX]
 		for d in cl:
 			p.append(Vector3(c + d, tr.shape(pr, c + d, s), -s))
+	return p
+
+
+func _terrain(node: Node3D, s0: float, p: PackedVector3Array) -> void:
+	var step := C / ROWS
+	var cl := cols()
+	var nc := cl.size()
 	var v := PackedVector3Array()
 	var n := PackedVector3Array()
 	var uv := PackedVector2Array()
@@ -168,7 +203,6 @@ func _terrain(node: Node3D, s0: float) -> PackedVector3Array:
 	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
 	m.surface_set_material(0, mat)
 	Props.inst(m, node)
-	return p
 
 
 func _multi(node: Node3D, mesh: Mesh, list: Array[Transform3D], from := 0.0, to := 0.0, shade := GeometryInstance3D.SHADOW_CASTING_SETTING_ON) -> void:
@@ -269,11 +303,56 @@ func _coins(ch: Dictionary, r: RandomNumberGenerator, s0: float, n: int) -> void
 		_add(ch, "coin", clampf(a + sin(i * 0.6) * amp, -w, w), s0 + i * 3.6)
 
 
+## Личные ворота: по одним на гонщика в каждом куске, в стороне от ловушек
+func _personal(ch: Dictionary, r: RandomNumberGenerator, s0: float) -> void:
+	for i in racers:
+		for attempt in 12:
+			var s := s0 + 3.0 + (i + r.randf() * 0.8) * (C - 4.0) / racers
+			var w := tr.half_width(s) - 3.5
+			var off := r.randf_range(-w, w)
+			var free := true
+			for h: Hazard in ch.hazards:
+				var long: float = h.d.get("l", 0.0) if h.kind in ["pit", "ice"] else h.d.get("len", 0.0)
+				if h.kind != "coin" and s > h.s - 5.0 and s < h.s + long + 6.0 and (absf(tr.center(s) + off - h.x) < 5.0 or h.kind in ["log", "spikes", "pit"]):
+					free = false
+			if free:
+				_add(ch, "gate", off, s, {"half": 2.3, "c": RACERS[i][1], "owner": i})
+				break
+
+
+const GATE_STEP := 23.0
+
+## Точность: частые ворота змейкой, к финишу всё уже
+func _precise(ch: Dictionary, s0: float) -> void:
+	for n in range(ceili((s0 - 75.0) / GATE_STEP), ceili((s0 + C - 75.0) / GATE_STEP)):
+		var s := 75.0 + n * GATE_STEP
+		if n < 0 or s > tr.length - 25.0:
+			continue
+		var a := _gate_off(n)
+		var c := Color("c8283a") if n % 2 == 0 else Color("2458b8")
+		_add(ch, "gate", a, s, {"half": lerpf(2.4, 1.5, clampf(s / 1300.0, 0.0, 1.0)), "c": c, "precise": true})
+		var r := RandomNumberGenerator.new()
+		r.seed = hash(Vector2i(seed_value + 5, n))
+		var mid := (a + _gate_off(n + 1)) * 0.5
+		var off := mid + (5.5 + r.randf() * 2.0) * (-1.0 if r.randf() < 0.5 else 1.0)
+		if r.randf() < 0.55 and absf(off) < tr.half_width(s) and s + 11.0 < tr.length - 25.0:   # камень рядом с линией
+			_add(ch, "rock", off, s + 11.0, {"sc": 1.0, "r": 1.2, "h": 1.3})
+
+
+func _gate_off(n: int) -> float:
+	var r := RandomNumberGenerator.new()
+	r.seed = hash(Vector2i(seed_value, n))
+	return (1.0 if n % 2 == 0 else -1.0) * r.randf_range(0.8, 4.6)
+
+
 func _layout(ch: Dictionary, r: RandomNumberGenerator, ci: int, s0: float) -> void:
 	if ci == 0:
 		_add(ch, "arch", 0.0, 9.0, {"text": "СТАРТ", "board": (th.name as String).to_upper(), "c": Color("1f3f78")})
 	if s0 <= tr.length and tr.length < s0 + C:
 		_add(ch, "arch", 0.0, tr.length, {"text": "ФИНИШ", "board": "БЕШЕНЫЙ СПУСК", "c": Color("a8242f")})
+	if precise:
+		_precise(ch, s0)
+		return
 	if ci < 1 or s0 + C > tr.length - 5.0:
 		return
 	if ci == 1:
@@ -289,6 +368,8 @@ func _layout(ch: Dictionary, r: RandomNumberGenerator, ci: int, s0: float) -> vo
 			_coins(ch, r, s0 + 12.0, 7)
 		return
 	var bag: Dictionary = th.bag.duplicate()
+	if racers > 1:                     # общий слалом путался бы с личными воротами
+		bag.erase("slalom")
 	var mid := s0 + 20.0
 	var soft := tr.powder(s0) + tr.powder(mid) + tr.powder(s0 + C) > 0.05
 	if soft:                           # на живой поверхности — только то, что умеет качаться
@@ -347,6 +428,10 @@ func _layout(ch: Dictionary, r: RandomNumberGenerator, ci: int, s0: float) -> vo
 				var t := i * 0.17
 				var c := _add(ch, "coin", lx + dir * v * t - tr.center(lip + v * t), lip + v * t, {"y": y0 + vy * t - 10.0 * t * t + 0.9})
 				c.d.air = true
+			if big and r.randf() < 0.6:
+				var rings: Array[Color] = [Color("38e0ff"), Color("ffcf3d"), Color("ff5ad0")]
+				var rt := 3 * 0.17
+				_add(ch, "ring", lx + dir * v * rt - tr.center(lip + v * rt), lip + v * rt, {"y": y0 + vy * rt - 10.0 * rt * rt + 1.3, "c": rings[r.randi() % rings.size()]})
 			calm = 1
 			extra = false
 		"coins":
@@ -354,6 +439,11 @@ func _layout(ch: Dictionary, r: RandomNumberGenerator, ci: int, s0: float) -> vo
 			var bx := r.randf_range(-w + 3, w - 3)
 			if not soft:
 				_add(ch, "boost", bx, s0 + 10.0)
+			extra = false
+		"buff":
+			var kinds: Array = Buffs.INFO.keys()
+			_add(ch, "buff", r.randf_range(-w + 3, w - 3), s0 + 6.0, {"buff": kinds[r.randi() % kinds.size()]})
+			_coins(ch, r, s0 + 14.0, 7)
 			extra = false
 		"slalom":
 			var cs: Array[Color] = [Color("c8283a"), Color("2458b8"), Color("c8283a")]

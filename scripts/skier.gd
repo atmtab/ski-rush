@@ -37,6 +37,15 @@ var soft := 0.0              # 0 — плотный снег, 1 — пухляк
 var boost_t := 0.0
 var turbo := false
 var invul := 0.0
+var rocket_t := 0.0          # ракета: сильная тяга и неуязвимость
+var shove := 0.0             # боковая скорость после толчка соперника
+var racer := 0               # номер гонщика: 0 — игрок, дальше боты; по нему выбираются ворота
+var jacket := JACKET
+var magnet_t := 0.0          # притягивает монеты рядом
+var shield := false          # щит гасит один удар без потери жизни
+var bump_cd := 0.0           # защита от повторного удара при столкновении с другим лыжником
+var think := 0.0             # время с последнего решения бота
+var ai_wait := 0.0           # свой таймер прыжка через бревно/провал для автопилота (у каждого бота свой)
 var air_time := 0.0
 var flip := 0.0
 var spin := 0.0
@@ -63,6 +72,7 @@ var _anim := 0.0
 var _up := Vector3.UP
 var _jump_buf := 0.0
 var _coyote := 0.0
+var _on_ramp := false
 var _spin_show := 0.0
 var _drift := 0.0            # сглаженный увод, он же крен тела
 
@@ -89,8 +99,9 @@ var spray: GPUParticles3D
 var puff: GPUParticles3D
 var _trail: Array[Array] = []     # [левая, правая, вектор вправо]
 var _trail_n := 0                 # сколько отметок следа уже забыто: рисунок не ползёт
-var _trail_mesh := ImmediateMesh.new()
+var _trail_mesh := ArrayMesh.new()
 var _trail_mat: ShaderMaterial
+var buffs: Buffs                  # есть только у игрока
 
 
 func _ready() -> void:
@@ -107,6 +118,9 @@ func _ready() -> void:
 	ti.top_level = true
 	ti.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(ti)
+	if jacket != JACKET:
+		hero.mat.set_shader_parameter("suit", jacket)
+		hero.mat.set_shader_parameter("suit_k", 1.0)
 
 
 func _particles(n: int, life: float, sz: Vector2, burst: bool) -> GPUParticles3D:
@@ -227,7 +241,7 @@ func _m_pole() -> Geo:
 	g.use(Geo.RUBBER, Color("151619"))
 	g.tube([o - ax * 0.085, o - ax * 0.078, o - ax * 0.05, o, o + ax * 0.05, o + ax * 0.085], [0.012, 0.021, 0.016, 0.0155, 0.0155, 0.012], 9)
 	g.use(Geo.METAL, Color("9aa1ab")).rod(o + ax * 0.08, o + ax * 1.02, 0.0085, 0.0062, 7)
-	g.use(Geo.PAINT, JACKET).rod(o + ax * 0.20, o + ax * 0.46, 0.0092, 0.0086, 7)
+	g.use(Geo.PAINT, jacket).rod(o + ax * 0.20, o + ax * 0.46, 0.0092, 0.0086, 7)
 	g.use(Geo.RUBBER, DARK).rod(o + ax * 0.93, o + ax * 0.975, 0.014, 0.011, 7)
 	g.xf = Transform3D(Basis(Quaternion(Vector3.UP, ax)), o + ax * 0.945)
 	g.loft([[-0.006, 0.043, 0.043], [0.004, 0.047, 0.047], [0.008, 0.02, 0.02]], 3, 14)
@@ -264,9 +278,9 @@ func _m_ski() -> Geo:
 		func(z: float) -> float: return 0.16 * pow(clampf((-z - 0.80) / 0.30, 0.0, 1.0), 2.0) + 0.03 * pow(clampf((z - 0.68) / 0.12, 0.0, 1.0), 2.0),
 		0.016, 48, func(u: float, z: float) -> Color:
 			if z < -0.62 + u * 0.10 and z > -0.92 + u * 0.10:
-				return JACKET
+				return jacket
 			if z > 0.40 + u * 0.08 and z < 0.62 + u * 0.08:
-				return JACKET
+				return jacket
 			if absf(z + 0.55 - u * 0.10) < 0.022 or absf(z - 0.36 - u * 0.08) < 0.018:
 				return Color("e4e2da")
 			return base.lightened(0.12) if absf(u) < 0.2 else base)
@@ -275,7 +289,7 @@ func _m_ski() -> Geo:
 	g.use(Geo.PAINT, Color("26282c")).at(0, 0.045, -0.245).loft([[-0.03, 0.036, 0.042], [0.0, 0.034, 0.038], [0.02, 0.020, 0.022]], 6, 14, 0.0, 3.0)
 	g.at(0, 0.050, 0.150).loft([[-0.035, 0.032, 0.050], [0.01, 0.030, 0.036], [0.045, 0.018, 0.016]], 6, 14, 0.0, 3.0)
 	g.use(Geo.METAL, Color("a9aeb5")).at(0, 0.058, -0.285).box(0.030, 0.010, 0.012, 0.3)
-	g.use(Geo.PAINT, JACKET).at(0, 0.088, 0.170, Vector3(0.6, 0, 0)).box(0.026, 0.010, 0.050, 0.3)
+	g.use(Geo.PAINT, jacket).at(0, 0.088, 0.170, Vector3(0.6, 0, 0)).box(0.026, 0.010, 0.050, 0.3)
 	return g
 
 
@@ -382,6 +396,11 @@ func reset(track: SkiTrack, at_s: float, v := 0.0) -> void:
 	_drift = 0.0
 	turbo = false
 	boost_t = 0.0
+	rocket_t = 0.0
+	shove = 0.0
+	magnet_t = 0.0
+	shield = false
+	bump_cd = 0.0
 	off_track = 0.0
 	_crash_t = 0.0
 	_up = tr.normal(x, s)
@@ -410,6 +429,12 @@ func tick(dt: float) -> void:
 	invul = maxf(0.0, invul - dt)
 	on_ice = maxf(0.0, on_ice - dt)
 	boost_t = maxf(0.0, boost_t - dt)
+	magnet_t = maxf(0.0, magnet_t - dt)
+	if rocket_t > 0.0:
+		rocket_t = maxf(0.0, rocket_t - dt)
+		if rocket_t == 0.0:                # короткий запас, чтобы не врезаться в момент выключения
+			invul = maxf(invul, 0.6)
+	bump_cd = maxf(0.0, bump_cd - dt)
 	_jump_buf -= dt
 	if in_jump:
 		_jump_buf = 0.13
@@ -429,9 +454,13 @@ func tick(dt: float) -> void:
 	for i in 2:
 		poles[i].global_transform = hero.grips[i] * Transform3D(Basis(), Vector3(0, 0.352, 0))
 	_ribbons(dt)
+	if buffs:
+		buffs.tick(dt)
 
 
 func _tick_move(dt: float) -> void:
+	x += shove * dt
+	shove = lerpf(shove, 0.0, 1.0 - exp(-dt * 5.0))
 	var th := atan(tr.heading(s))
 	var e := absf(x - tr.center(s)) - tr.half_width(s)
 	off_track = clampf(e / 4.0, 0.0, 1.0)
@@ -450,11 +479,13 @@ func _tick_move(dt: float) -> void:
 		var gy0 := tr.ground(x, s)
 		var gr := (tr.ground(x + dx * 1.2, s + ds * 1.2) - gy0) / 1.2
 		var acc := -G * gr / sqrt(1.0 + gr * gr)
-		acc -= float(rd.tuck if in_tuck and not in_brake else rd.drag) * speed * speed + 0.4 + absf(rel) * 2.0
+		acc -= float(rd.tuck if in_tuck and not in_brake else rd.drag) * float(tr.th.get("drag_k", 1.0)) * speed * speed + 0.4 + absf(rel) * 2.0
 		if in_brake:
-			acc -= float(rd.brake) * grip
+			acc -= float(rd.brake) * float(tr.th.get("brake_k", 1.0)) * grip
 		if turbo or boost_t > 0.0:
 			acc += 13.0
+		if rocket_t > 0.0:
+			acc += 24.0
 		if speed < 9.0 and not in_brake:
 			acc += 6.0
 		acc -= off_track * speed * 0.45 + soft * speed * float(rd.pow)
@@ -463,6 +494,7 @@ func _tick_move(dt: float) -> void:
 		speed = clampf(speed + acc * dt, 0.0 if state == "finish" else 4.0, 52.0)
 		x += dx * speed * dt
 		s += ds * speed * dt
+		_on_ramp = tr.ramp_height(x - dx * speed * dt, s - ds * speed * dt) > 0.0
 		var gy := tr.ground(x, s)
 		var gv := minf((gy - y) / maxf(dt, 0.001), speed * 0.55 + 2.0)
 		var nv := vy - G * dt
@@ -470,7 +502,11 @@ func _tick_move(dt: float) -> void:
 			vy = maxf(vy, gv) + float(rd.jump)
 			_leave()
 			y += vy * dt
-		elif gv < nv - 1.5 - soft * 2.5:   # мягкий снег не так легко отпускает
+		elif soft > 0.05 and tr.ramp_height(x, s) <= 0.0 and not _on_ramp and gy > y - 0.6 - speed * dt * 1.2:
+			# пухляк держит: на волнах лыжи идут по снегу, в воздух — только прыжком или с трамплина
+			y = gy
+			vy = lerpf(maxf(gv, nv), gv, minf(1.0, soft * 3.0))
+		elif gv < nv - 1.5:
 			vy = nv
 			_leave()
 			y += vy * dt
@@ -766,30 +802,39 @@ func _ribbons(dt: float) -> void:
 		if not _trail[i].is_empty() and float(_trail[i][4]) > 0.01:
 			var tp: Vector3 = (_trail[i][0] + _trail[i][1]) * 0.5
 			lift[i] = float(_trail[i][3]) + tr.surface(tp.x, -tp.z) - tr.height(tp.x, -tp.z) + 0.03
-	if n > 2:
-		_trail_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
-		var any := false
-		for i in n - 1:
-			if _trail[i].is_empty() or _trail[i + 1].is_empty():
+	var v := PackedVector3Array()
+	var c := PackedColorArray()
+	var uv := PackedVector2Array()
+	var idx := PackedInt32Array()
+	var w := float(rd.track[1]) * 1.9
+	for q in int(rd.track[2]):
+		for i in n:
+			var m: Array = _trail[i]
+			if m.is_empty():
 				continue
-			any = true
-			var c0 := Color(1, 1, 1, minf(1.0, i / 25.0))
-			var c1 := Color(1, 1, 1, minf(1.0, (i + 1) / 25.0))
-			for q in int(rd.track[2]):
-				var a: Vector3 = _trail[i][q] + Vector3(0, lift[i], 0)
-				var b: Vector3 = _trail[i + 1][q] + Vector3(0, lift[i + 1], 0)
-				var ra: Vector3 = _trail[i][2] * float(rd.track[1]) * 1.9
-				var rb: Vector3 = _trail[i + 1][2] * float(rd.track[1]) * 1.9
-				var va := (_trail_n + i) * 0.9
-				for v: Array in [[a - ra, c0, -1.0, va], [b - rb, c1, -1.0, va + 0.9], [b + rb, c1, 1.0, va + 0.9], [a - ra, c0, -1.0, va], [b + rb, c1, 1.0, va + 0.9], [a + ra, c0, 1.0, va]]:
-					_trail_mesh.surface_set_normal(Vector3.UP)
-					_trail_mesh.surface_set_color(v[1])
-					_trail_mesh.surface_set_uv(Vector2(v[2], v[3]))
-					_trail_mesh.surface_add_vertex(v[0])
-		if not any:
-			for q in 3:
-				_trail_mesh.surface_set_normal(Vector3.UP)
-				_trail_mesh.surface_set_color(Color(0, 0, 0, 0))
-				_trail_mesh.surface_set_uv(Vector2.ZERO)
-				_trail_mesh.surface_add_vertex(gp)
-		_trail_mesh.surface_end()
+			var a: Vector3 = m[q] + Vector3(0, lift[i], 0)
+			var side: Vector3 = m[2] * w
+			var k := v.size()
+			v.append(a - side)
+			v.append(a + side)
+			var fade := Color(1, 1, 1, minf(1.0, i / 25.0))
+			c.append(fade)
+			c.append(fade)
+			var along := (_trail_n + i) * 0.9
+			uv.append(Vector2(-1.0, along))
+			uv.append(Vector2(1.0, along))
+			if i < n - 1 and not _trail[i + 1].is_empty():
+				idx.append_array([k, k + 2, k + 3, k, k + 3, k + 1])
+	if idx.is_empty():
+		return
+	var up := PackedVector3Array()
+	up.resize(v.size())
+	up.fill(Vector3.UP)
+	var arr := []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = v
+	arr[Mesh.ARRAY_NORMAL] = up
+	arr[Mesh.ARRAY_COLOR] = c
+	arr[Mesh.ARRAY_TEX_UV] = uv
+	arr[Mesh.ARRAY_INDEX] = idx
+	_trail_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)

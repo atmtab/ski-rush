@@ -5,6 +5,7 @@ extends SceneTree
 const VIEWS := {
 	"hammer": [13.0, 3.5, 3.2, 0.25], "log": [9.0, 2.6, 1.0, 0.3], "trap": [3.6, 2.0, 0.2, 0.35], "spikes": [6.0, 2.2, 0.8, 0.3], "boulder": [7.0, 2.4, 0.2, 0.5],
 	"snowman": [4.2, 1.7, 1.1, 0.35], "gate": [6.5, 1.9, 1.1, 0.25], "ramp": [11.0, 3.2, 0.6, 0.6], "ramp_side": [9.0, 2.6, 1.0, 2.3], "coin": [2.2, 0.5, 0.0, 0.5],
+	"buff_rocket": [8.0, 2.4, 1.6, 0.2], "buff_magnet": [8.0, 2.4, 1.6, 0.2], "buff_shield": [8.0, 2.4, 1.6, 0.2], "ring": [8.0, 2.6, 1.6, 0.3],
 	"tree": [9.0, 2.5, 3.4, 0.2], "rock": [5.0, 2.0, 0.4, 0.4], "boost": [8.0, 2.6, 0.2, 0.2], "pit": [10.0, 3.5, 0.0, 0.2], "arch": [17.0, 2.4, 4.0, 0.35], "pole": [3.4, 1.6, 1.1, 0.35], "net": [7.0, 1.8, 0.9, 0.6],
 	"rider0": [2.7, 1.5, 0.95, 0.6], "rider0f": [2.7, 1.3, 1.0, 2.6], "rider1": [2.9, 1.5, 0.85, 0.7], "rider2": [2.9, 1.6, 0.6, 0.75],
 }
@@ -37,7 +38,7 @@ func _initialize() -> void:
 		m.add_child(stage)
 		for h: Hazard in m.world.each_near(0.0, 200.0):
 			h.visible = false
-		var kind := k.trim_suffix("_side")
+		var kind := "buff" if k.begins_with("buff_") else k.trim_suffix("_side")
 		var node: Node3D
 		m.skier.visible = kind.begins_with("rider")
 		if m.skier.visible:
@@ -63,7 +64,7 @@ func _initialize() -> void:
 			node = Props.inst(g.commit(), stage)
 		else:
 			var par: Dictionary = {"hammer": {"ph": 0.5}, "log": {"side": 1.0, "l": 13.0}, "spikes": {"n": 5, "ph": 0.0, "wave": 0.0}, "gate": {"half": 2.6, "c": Color("c8283a")},
-				"ramp": {"len": 10.0, "h": 2.2, "half": 3.2}, "tree": {"v": int(tr.th.level) % 3, "sc": 1.0}, "rock": {"sc": 1.0}, "pit": {"w": 9.0, "l": 6.0},
+				"ramp": {"len": 10.0, "h": 2.2, "half": 3.2}, "tree": {"v": int(tr.th.level) % 3, "sc": 1.0}, "rock": {"sc": 1.0}, "pit": {"w": 9.0, "l": 6.0}, "buff": {"buff": k.trim_prefix("buff_")}, "ring": {"y": tr.height(x, s) + 2.2, "c": Color("38e0ff")},
 				"arch": {"text": "ФИНИШ", "board": "БЕШЕНЫЙ СПУСК", "c": Color("a8242f")}}.get(kind, {})
 			var h := Hazard.new()
 			stage.add_child(h)

@@ -32,7 +32,8 @@ static func prop_mat() -> ShaderMaterial:
 			if img.is_compressed():
 				img.decompress()
 			img.convert(Image.FORMAT_RGBA8)
-			img.generate_mipmaps()
+			if not img.has_mipmaps():
+				img.generate_mipmaps()
 			list.append(img)
 		var arr := Texture2DArray.new()
 		arr.create_from_images(list)

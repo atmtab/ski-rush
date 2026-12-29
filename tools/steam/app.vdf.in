@@ -1,0 +1,18 @@
+"AppBuild"
+{
+	"AppID" "@APP@"
+	"Desc" "@VERSION@"
+	"ContentRoot" "../"
+	"BuildOutput" "../steam_output"
+	"Depots"
+	{
+		"@WIN@"
+		{
+			"FileMapping" { "LocalPath" "windows/*" "DepotPath" "." "Recursive" "1" }
+		}
+		"@LIN@"
+		{
+			"FileMapping" { "LocalPath" "linux/*" "DepotPath" "." "Recursive" "1" }
+		}
+	}
+}

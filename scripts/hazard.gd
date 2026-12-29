@@ -198,6 +198,57 @@ func _make_boost() -> void:
 			return g.commit()), self, p)
 
 
+## Бафф: крупный вращающийся символ, столб света и круг на снегу одного цвета
+func _make_buff() -> void:
+	var c: Color = Buffs.INFO[d.buff].color
+	_patch(4.4, 4.4, 6, 6, _dye(c, 2, 4.4, 4.4, 0.5), func(_u: float, _v: float) -> float: return 0.12)
+	var at := tr.point(x, s + 2.2)
+	part = Props.inst(Buffs.mesh(d.buff), self, at + Vector3(0, 1.6, 0))
+	part.scale = Vector3.ONE * 1.75
+	part.rotation.y = s
+	var beam := CylinderMesh.new()
+	beam.top_radius = 0.75
+	beam.bottom_radius = 0.95
+	beam.height = 7.0
+	beam.cap_top = false
+	beam.cap_bottom = false
+	beam.material = Buffs.fx_mat(3, c)
+	Props.inst(beam, self, at + Vector3(0, 3.3, 0)).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+
+## Воздушные ворота: кольцо над трамплином с бегущими стрелками и мерцающей плёнкой
+func _make_ring() -> void:
+	var c: Color = d.c
+	position = Vector3(x, float(d.y), -s)
+	basis = _align(x, s)
+	Props.inst(Props.simple("ring" + c.to_html(), func() -> ArrayMesh:
+		var g := Geo.new()
+		var o := []
+		for i in 40:
+			var a := i * TAU / 40
+			o.append(Vector3(cos(a), sin(a), 0) * 2.0)
+		return _commit_ring(g, o, c)), self)
+	part = Props.inst(Props.simple("ring_in" + c.to_html(), func() -> ArrayMesh:
+		var g := Geo.new()
+		g.use(Geo.LAMP, Color.WHITE)
+		for i in 8:                        # стрелки к центру
+			g.xf = Transform3D(Basis(Vector3.BACK, i * TAU / 8), Vector3.ZERO)
+			g.rod(Vector3(1.76, 0.17, 0), Vector3(1.5, 0, 0), 0.045, 0.03, 5)
+			g.rod(Vector3(1.76, -0.17, 0), Vector3(1.5, 0, 0), 0.045, 0.03, 5)
+		return g.commit()), self)
+	var q := QuadMesh.new()
+	q.size = Vector2(3.8, 3.8)
+	q.material = Buffs.fx_mat(4, c)
+	var film := Props.inst(q, self)
+	film.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parts = [film]
+
+
+static func _commit_ring(g: Geo, o: Array, c: Color) -> ArrayMesh:
+	g.use(Geo.LAMP, c).tube(o, [0.11], 10, true)
+	return g.commit()
+
+
 func _make_ice() -> void:
 	if not _ice_mat:
 		_ice_mat = ShaderMaterial.new()
@@ -473,10 +524,21 @@ func _make_trap() -> void:
 		parts.append(jaw)
 
 
+## Мишень на снегу между древками: центр — идеальный проход
+func _bullseye() -> void:
+	for q: Array in [[float(d.half) * 1.5, Color("e02b3c")], [float(d.half) * 0.5, Color("f0a020")]]:
+		var m := PlaneMesh.new()
+		m.size = Vector2(q[0], q[0])
+		m.material = _dye(q[1], 2, q[0], q[0], 0.35)
+		Props.inst(m, self, tr.point(x, s, 0.12)).basis = _align(x, s)
+
+
 ## Ворота слалома-гиганта: пара гибких древок и полотнище между ними
 func _make_gate() -> void:
 	var hd := _align(x, s)
 	d.soft = tr.powder(s) > 0.02
+	if d.has("precise"):
+		_bullseye()
 	for sd: float in [-1.0, 1.0]:
 		var c: Color = d.c
 		Props.inst(Props.simple("gate" + c.to_html(), func() -> ArrayMesh:
@@ -639,7 +701,30 @@ func tick(dt: float, g: Node) -> void:
 		"gate":
 			if d.soft and ds > -90.0:          # флаги качаются на волнах
 				position.y = tr.surface(x, s) - tr.height(x, s) - 0.15
-			if ds >= 0.0:
+			if ds >= 0.0 and int(d.get("owner", 0)) == 0:   # чужие ворота засчитывает Main._bots
 				dead = true
-				if ds < 4.0 and k.is_running():
-					g.on_gate(absf(k.x - x) < d.half + 0.3)
+				if d.has("precise"):
+					g.on_precise(self)
+				elif ds < 4.0 and k.is_running():
+					g.on_gate(absf(k.x - x) < d.half + 0.3, d.has("owner"))
+		"buff":
+			t += dt
+			part.rotation.y += dt * 2.0
+			part.position.y += cos(t * 2.6) * 0.35 * dt
+			if absf(ds - 2.2) < 1.8 and absf(k.x - x) < 2.2 and k.height_above() < 3.0 and k.is_running():
+				dead = true
+				visible = false
+				g.on_buff(d.buff)
+		"ring":
+			t += dt
+			part.rotation.z += dt * (9.0 if d.has("hit") else 1.2)
+			if d.has("hit"):               # пролетели: кольцо раскрывается и тает
+				d.hit += dt * 2.4
+				scale = Vector3.ONE * (1.0 + float(d.hit) * 1.4)
+				if d.hit >= 1.0:
+					dead = true
+					visible = false
+			elif absf(ds) < 1.3 and Vector2(k.x - x, k.y + 0.9 - position.y).length() < 2.1 and not k.grounded:
+				d.hit = 0.0
+				parts[0].visible = false
+				g.on_ring(global_position)

@@ -77,6 +77,10 @@ func _ready() -> void:
 	_burst("confetti", 2, 130, 1.7, {"power": 7.0, "up": 5.0, "grav": 7.0, "drag": 1.4, "size": Vector2(0.07, 0.15), "rainbow": 1.0}, {"hard": 1.0, "glow": 1.2, "lit": 0.0})
 	_burst("snow", 3, 150, 1.1, {"power": 6.5, "up": 4.0, "area": 0.6, "size": Vector2(0.08, 0.34), "bounce": 0.15}, {"hard": 0.15})
 	_burst("boost", 2, 70, 0.6, {"power": 5.0, "up": 1.0, "grav": 2.0, "area": 0.8, "size": Vector2(0.05, 0.14), "c0": Color("2fe0ff"), "c1": Color("b8fff4")}, {"glow": 2.0, "lit": 0.0})
+	for q: String in Buffs.INFO:
+		var c: Color = Buffs.INFO[q].color
+		_burst(q, 2, 120, 0.9, {"power": 7.5, "up": 2.5, "grav": 3.0, "area": 0.7, "size": Vector2(0.07, 0.2), "c0": c, "c1": c.lightened(0.45)}, {"glow": 1.8, "hard": 0.6, "lit": 0.0})
+	_burst("ring", 2, 60, 0.6, {"power": 5.0, "up": 1.5, "area": 1.0, "size": Vector2(0.04, 0.12), "c0": Color("38e0ff"), "c1": Color("ffffff")}, {"glow": 2.2, "lit": 0.0})
 
 
 func _burst(n: String, count: int, amount: int, life: float, params: Dictionary, draw: Dictionary) -> void:

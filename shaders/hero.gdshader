@@ -8,6 +8,8 @@ uniform sampler2D t_normal : hint_default_white, filter_linear_mipmap_anisotropi
 uniform sampler2D t_orm : hint_default_white, filter_linear_mipmap_anisotropic;
 uniform sampler2D weave : repeat_enable, filter_linear_mipmap;
 uniform float wind = 0.0;              // 0..1 — ткань трепещет на скорости
+uniform vec3 suit : source_color = vec3(1.0);   // чужой цвет куртки у ботов
+uniform float suit_k = 0.0;
 varying vec4 fog;
 varying vec3 wn;
 void vertex() {
@@ -20,6 +22,7 @@ void vertex() {
 void fragment() {
 	vec3 c = texture(t_color, UV).rgb;
 	vec3 orm = texture(t_orm, UV).rgb;
+	c = mix(c, suit * clamp(c.r / 0.36, 0.0, 1.6), suit_k * smoothstep(0.55, 0.85, (c.r - c.b) / max(c.r, 0.02)) * smoothstep(0.04, 0.12, c.r));
 	vec3 nm = texture(t_normal, UV).rgb * 2.0 - 1.0;
 	float cloth = smoothstep(0.70, 0.78, orm.g);
 	float near = 1.0 - smoothstep(3.0, 9.0, -VERTEX.z);

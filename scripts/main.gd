@@ -17,7 +17,8 @@ var ava_dust: GPUParticles3D
 var mode := "menu"            # menu / count / run / over / result
 var theme_i := 0
 var seed_v := 1
-var endless := false
+var endless: bool:
+	get: return game == ENDLESS
 var ride := 0
 var quality := 1
 var records := {}
@@ -51,10 +52,31 @@ var cam_pos := Vector3.ZERO
 var cam_look := Vector3.ZERO
 var slow := 1.0
 
+# вид заезда: обычный, без финиша, против ботов, точность
+enum { RUN, ENDLESS, RACE, PRECISE }
+const PRECISE_LENGTH := 1300.0
+var game := RUN
+var bots: Array[Skier] = []
+var racer_gates: Array[int] = []       # взятые личные ворота по гонщикам
+var finished := 0                      # сколько ботов уже на финише
+var place := 0
+var air_gates := 0
+
+# точность
+var marks: Array[float] = []           # оценка каждых ворот, 0..1
+var perfect := 0
+var streak := 0
+var best_streak := 0
+var marker: Node3D                     # стрелка над следующими воротами игрока
+
+var air_slow := 1.0                    # замедление в прыжке
+var jump_slow := false
+var jump_t := 0.0                      # сколько уже длится замедление, не больше 1.2 с
+var give := ""                         # тест: постоянно держать бафф
+
 # тест: godot --path . -- --test=ТЕМА --seed=N [--shots=папка] [--time=сек]
 var test := false
 var auto := false
-var ai_wait := 0.0
 var shots := ""
 var test_time := 90.0
 var shot_n := 0
@@ -67,6 +89,13 @@ var real0 := 0
 var ev_done := {}
 var from_s := 0.0
 var keys := false
+var taken := {}
+var bumps := 0
+var slow_t := 0.0
+var full := false                      # полный экран
+var hops := 0                          # отрывы на мягком снегу без прыжка
+var soft_air := 0.0
+var soft_t := 0.0
 var cam_test := 0.0
 var only := ""
 var result_frames := 0
@@ -84,6 +113,14 @@ func _ready() -> void:
 	cam.current = true
 	skier.took_off.connect(_took_off)
 	skier.landed.connect(_landed)
+	skier.buffs = Buffs.new()
+	skier.add_child(skier.buffs)
+	skier.buffs.setup(skier)
+	marker = Props.inst(Props.simple("marker", func() -> ArrayMesh:
+		var g := Geo.new()
+		g.use(Geo.LAMP, Color("ffc02e")).loft([[-0.55, 0.01, 0.01], [0.0, 0.34, 0.34], [0.22, 0.01, 0.01]], 8, 4)
+		return g.commit()), self)
+	marker.visible = false
 	_avalanche_node()
 	_load()
 	hud.start_pressed.connect(begin)
@@ -94,9 +131,9 @@ func _ready() -> void:
 		seed_v = v
 		to_menu())
 	hud.ride_changed.connect(_set_ride)
-	hud.endless_changed.connect(func(on: bool) -> void:
-		endless = on
-		_menu_info())
+	hud.game_changed.connect(func(i: int) -> void:
+		game = i
+		to_menu())
 	hud.quality_changed.connect(func(i: int) -> void:
 		set_quality(i)
 		_save())
@@ -124,7 +161,12 @@ func _ready() -> void:
 				keys = true
 				process_mode = Node.PROCESS_MODE_PAUSABLE
 				get_tree().create_timer(9.5).timeout.connect(func() -> void: _press(KEY_ESCAPE, true))
-			"endless": endless = true
+			"endless": game = ENDLESS
+			"bots": game = RACE
+			"precise": game = PRECISE
+			"buff": give = kv[1]
+	if full and not test:
+		get_window().mode = Window.MODE_FULLSCREEN
 	skier.set_ride(ride)
 	to_menu()
 	if test and test_time > 0.0 and not keys:
@@ -179,7 +221,7 @@ func set_quality(i: int) -> void:
 
 
 func _apply_theme() -> void:
-	th = Themes.LIST[theme_i]
+	th = Themes.steep(theme_i) if game == PRECISE else Themes.LIST[theme_i]
 	for k: Array in [["sky_top", th.sky_top], ["sky_hor", th.sky_hor], ["sky_ridge", th.ridge], ["sky_sun", th.sun], ["sky_cap", th.snow], ["prop_snow", th.snow],
 			["sky_stars", th.stars], ["sky_aurora", th.aurora], ["sun_dir", Basis.from_euler((th.sun_rot as Vector3) * PI / 180.0).z]]:
 		var val: Variant = k[1]
@@ -247,11 +289,15 @@ func _new_world() -> void:
 	_apply_theme()
 	world = SkiWorld.new()
 	add_child(world)
-	world.start(th, seed_v, INF if endless or mode == "menu" else RUN_LENGTH)
+	world.start(th, seed_v, INF if endless or mode == "menu" else _length(), SkiWorld.RACERS.size() if game == RACE and mode != "menu" else 1)
+
+
+func _length() -> float:
+	return PRECISE_LENGTH if game == PRECISE else RUN_LENGTH
 
 
 func _key() -> String:
-	return "%d%s%s" % [theme_i, "e" if endless else "", ["", "b", "s"][ride]]
+	return "%d%s%s" % [theme_i, ["", "e", "r", "p"][game], ["", "b", "s"][ride]]
 
 
 func _set_ride(i: int) -> void:
@@ -264,7 +310,7 @@ func _set_ride(i: int) -> void:
 func _menu_info() -> void:
 	hud.select(theme_i, ride, "Рекорд %s" % Dash.group(int(records[_key()])) if records.has(_key()) else "Рекорда пока нет")
 	hud.seed_e.text = str(seed_v)
-	hud.endless_b.set_pressed_no_signal(endless)
+	hud.select_game(game)
 
 
 func to_menu() -> void:
@@ -274,6 +320,7 @@ func to_menu() -> void:
 	_new_world()
 	skier.reset(world.tr, 30.0, 14.0)
 	skier.state = "run"
+	_clear_bots()
 	_end_avalanche()
 	_snap_cam()
 	_menu_info()
@@ -290,9 +337,35 @@ func begin() -> void:
 	skier.reset(world.tr, 0.0)
 	skier.state = "wait"
 	skier.invul = 0.0
+	_clear_bots()
+	racer_gates.assign([0])
+	if game == RACE:
+		for i in range(1, SkiWorld.RACERS.size()):
+			var b := Skier.new()
+			b.jacket = SkiWorld.RACERS[i][1]
+			add_child(b)
+			b.racer = i
+			b.set_theme(th)
+			b.set_ride((ride + i) % 3)
+			b.reset(world.tr, 0.0)
+			b.state = "wait"
+			b.x += 3.2 * (1.0 if i % 2 else -1.0)
+			var l := Label3D.new()             # имя над головой
+			l.text = SkiWorld.RACERS[i][0]
+			l.font = Hud.face(88, 700)
+			l.font_size = 64
+			l.pixel_size = 0.0075
+			l.outline_size = 14
+			l.outline_modulate = Color(Dash.INK, 0.75)
+			l.modulate = b.jacket.lightened(0.35)
+			l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+			l.position.y = 2.35
+			b.add_child(l)
+			bots.append(b)
+			racer_gates.append(0)
 	score = 0.0
 	coins = 0
-	lives = skier.rd.lives
+	lives = 5 if game == PRECISE else int(skier.rd.lives)
 	combo = 1
 	combo_t = 0.0
 	energy = 0.4
@@ -300,6 +373,15 @@ func begin() -> void:
 	best_air = 0.0
 	tricks = 0
 	gates = 0
+	air_gates = 0
+	marks.clear()
+	perfect = 0
+	streak = 0
+	best_streak = 0
+	finished = 0
+	place = 0
+	air_slow = 1.0
+	jump_slow = false
 	crashes = 0
 	top_speed = 0.0
 	count_t = 3.0
@@ -310,7 +392,9 @@ func begin() -> void:
 	ava_plan.clear()
 	var r := RandomNumberGenerator.new()
 	r.seed = seed_v + 77
-	if endless:
+	if game == PRECISE:
+		energy = 0.0
+	elif endless:
 		for i in 40:
 			ava_plan.append(700.0 + i * 1300.0 + r.randf_range(-150, 150))
 	else:
@@ -330,15 +414,16 @@ func begin() -> void:
 ## Высоты всей трассы для приборов: общий уклон ослаблен, чтобы были видны уступы и волны
 func _slope_profile() -> void:
 	hud.dash.profile = PackedFloat32Array()
-	hud.dash.length = 0.0 if endless else RUN_LENGTH
+	hud.dash.length = 0.0 if endless else _length()
 	if endless:
 		return
 	var tr := world.tr
-	tr.ensure(RUN_LENGTH + 80.0)
+	var len := _length()
+	tr.ensure(len + 80.0)
 	var h := PackedFloat32Array()
-	var fall := (tr.height(tr.center(0.0), 0.0) - tr.height(tr.center(RUN_LENGTH), RUN_LENGTH)) * 0.88
+	var fall := (tr.height(tr.center(0.0), 0.0) - tr.height(tr.center(len), len)) * 0.88
 	for i in 97:
-		var s := RUN_LENGTH * i / 96.0
+		var s := len * i / 96.0
 		h.append(tr.height(tr.center(s), s) + fall * i / 96.0)
 	var lo := INF
 	var hi := -INF
@@ -369,7 +454,7 @@ func _pause(on: bool) -> void:
 func _finish(won: bool) -> void:
 	mode = "result"
 	var bonus := 0
-	if won:
+	if won and game != PRECISE:
 		bonus = maxi(0, int((150.0 - run_t) * 40.0)) + lives * 1000
 	score += bonus
 	var is_rec: bool = score > float(records.get(_key(), 0))
@@ -379,7 +464,17 @@ func _finish(won: bool) -> void:
 	hud.res_title.text = "Финиш" if won else ("Приехали" if not endless else "%s м" % Dash.group(int(skier.s)))
 	var lines := [["Очки", Dash.group(int(score)) + ("   [color=#f08a3c]рекорд[/color]" if is_rec else "")], ["Время", _time(run_t)], ["Пройдено", "%d м" % int(minf(skier.s, world.tr.length))],
 		["Макс. скорость", "%d км/ч" % int(top_speed * 3.6)], ["Трюки / ворота", "%d / %d" % [tricks, gates]], ["Лучший полёт", "%.1f с" % best_air], ["Монеты", str(coins)]]
-	if won:
+	if air_gates > 0:
+		lines.append(["Воздушные ворота", str(air_gates)])
+	if game == RACE:
+		hud.res_title.text = ("Победа!" if place == 1 else "%d-е место" % place) if won else "Не доехал"
+		lines.append(["Свои ворота", str(racer_gates[0])])
+	if game == PRECISE:
+		var acc := accuracy()
+		var rank := "S" if acc >= 92 else ("A" if acc >= 80 else ("B" if acc >= 65 else "C"))
+		hud.res_title.text = "Ранг %s" % rank if won else "Сорвался"
+		lines = [lines[0], ["Точность", "%d%%" % acc], ["Идеально", "%d из %d" % [perfect, marks.size()]], ["Мимо", str(marks.count(0.0))], ["Лучшая серия", str(best_streak)], ["Время", _time(run_t)]]
+	elif won:
 		lines.insert(1, ["Бонус финиша", "+%d" % bonus])
 	var tx := "[table=2]"
 	for l: Array in lines:
@@ -399,15 +494,26 @@ func _save() -> void:
 	c.set_value("game", "records", records)
 	c.set_value("game", "quality", quality)
 	c.set_value("game", "ride", ride)
+	c.set_value("game", "full", full)
 	c.save("user://save.cfg")
 
 
 func _load() -> void:
 	var c := ConfigFile.new()
+	var weak := RenderingServer.get_video_adapter_type() in [RenderingDevice.DEVICE_TYPE_INTEGRATED_GPU, RenderingDevice.DEVICE_TYPE_CPU]
+	quality = 0 if weak else 1         # первый запуск; дальше решает игрок
+	full = OS.has_feature("template")
 	if c.load("user://save.cfg") == OK:
 		records = c.get_value("game", "records", {})
-		quality = c.get_value("game", "quality", 1)
+		quality = clampi(c.get_value("game", "quality", quality), 0, 2)
+		full = c.get_value("game", "full", full)
 		ride = clampi(c.get_value("game", "ride", 0), 0, 2)
+
+
+## Оверлей Steam, Alt+Tab: заезд встаёт на паузу
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT and mode in ["run", "count"] and not test and not get_tree().paused:
+		_pause(true)
 
 
 func _unhandled_input(ev: InputEvent) -> void:
@@ -420,6 +526,11 @@ func _unhandled_input(ev: InputEvent) -> void:
 		code = {JOY_BUTTON_A: KEY_SPACE, JOY_BUTTON_START: KEY_ESCAPE, JOY_BUTTON_Y: KEY_R, JOY_BUTTON_X: KEY_TAB, JOY_BUTTON_DPAD_LEFT: KEY_LEFT, JOY_BUTTON_DPAD_RIGHT: KEY_RIGHT}.get(jb.button_index, KEY_NONE)
 		if mode != "run" and code == KEY_SPACE:
 			code = KEY_ENTER
+		elif jb.button_index == JOY_BUTTON_B and mode == "result":
+			code = KEY_ESCAPE
+		elif mode == "menu" and jb.button_index in [JOY_BUTTON_LEFT_SHOULDER, JOY_BUTTON_RIGHT_SHOULDER]:
+			game = posmod(game + (1 if jb.button_index == JOY_BUTTON_RIGHT_SHOULDER else -1), Hud.GAMES.size())
+			to_menu()
 	match code:
 		KEY_M:
 			snd.toggle_music()
@@ -428,7 +539,9 @@ func _unhandled_input(ev: InputEvent) -> void:
 			hud.track(Sound.NAMES[snd.current])
 		KEY_F11:
 			var w := get_window()
-			w.mode = Window.MODE_WINDOWED if w.mode == Window.MODE_FULLSCREEN else Window.MODE_FULLSCREEN
+			full = w.mode != Window.MODE_FULLSCREEN
+			w.mode = Window.MODE_FULLSCREEN if full else Window.MODE_WINDOWED
+			_save()
 		KEY_ENTER, KEY_KP_ENTER:
 			if mode in ["menu", "result"]:
 				begin()
@@ -489,6 +602,8 @@ func _read_input() -> void:
 func _process(real_dt: float) -> void:
 	var dt := minf(real_dt, 1.0 / 25.0) * slow
 	slow = move_toward(slow, 1.0, real_dt * 1.4)
+	_jump_time(real_dt)
+	dt *= air_slow
 	match mode:
 		"menu":
 			_autopilot(dt)
@@ -508,6 +623,9 @@ func _process(real_dt: float) -> void:
 					mode = "run"
 					skier.state = "run"
 					skier.speed = 7.0
+					for b in bots:
+						b.state = "run"
+						b.speed = 7.0
 		"run":
 			if auto:
 				_autopilot(dt)
@@ -533,6 +651,9 @@ func _process(real_dt: float) -> void:
 		if mode == "run" and skier.state == "run":
 			_solids(before)
 			_nets(dt)
+	if mode != "menu" and not bots.is_empty():
+		_bots(dt)
+	_mark_next(dt)
 	_avalanche(dt)
 	_camera(dt)
 	_audio(real_dt)
@@ -557,12 +678,15 @@ func _run(dt: float) -> void:
 					ava_s = minf(ava_s, skier.s - 65.0)
 		return
 	run_t += dt
+	if skier.magnet_t > 0.0:
+		_magnet_pull(dt)
 	top_speed = maxf(top_speed, skier.speed)
-	score += maxf(0.0, skier.s - prev_s) * 1.0
+	if game != PRECISE:
+		score += maxf(0.0, skier.s - prev_s)
 	prev_s = maxf(prev_s, skier.s)
 	if skier.turbo:
 		energy = maxf(0.0, energy - dt * 0.4)
-	else:
+	elif game != PRECISE:
 		energy = minf(1.0, energy + dt * 0.02)
 	if combo > 1:
 		combo_t -= dt
@@ -577,9 +701,10 @@ func _run(dt: float) -> void:
 		on_hit("Вылет с трассы!", "out")
 	if skier.s >= world.tr.length:
 		skier.state = "finish"
+		place = finished + 1
 		mode = "over"
 		over_t = 3.2
-		hud.big("ФИНИШ!", Dash.ACCENT)
+		hud.big("ФИНИШ!" if game != RACE else "%d-Е МЕСТО" % place, Dash.ACCENT)
 		for i in 2:
 			fx.burst("confetti", skier.position + Vector3(i * 4.0 - 2.0, 2.0, 0), _vel() * 0.6 + Vector3(0, 4, 0))
 		snd.play("finish")
@@ -618,7 +743,197 @@ func _nets(dt: float) -> void:
 		skier.speed = maxf(6.0, skier.speed - 9.0 * dt)
 
 
+## Монеты слетаются к лыжнику, пока действует магнит
+func _magnet_pull(dt: float) -> void:
+	var to := skier.position + Vector3(0, 0.9, 0)
+	for h in world.each_near(skier.s - 4.0, skier.s + 22.0):
+		if h.kind == "coin" and h.position.distance_to(to) < 20.0:
+			h.position = h.position.move_toward(to, dt * (skier.speed * 0.4 + 16.0))
+			h.x = h.position.x
+			h.s = -h.position.z
+
+
+## Стрелка над ближайшими воротами, которые должен взять игрок
+func _mark_next(dt: float) -> void:
+	marker.visible = false
+	if mode not in ["run", "count"] or game not in [RACE, PRECISE]:
+		return
+	var best: Hazard = null
+	for h in world.each_near(skier.s, skier.s + 130.0):
+		if h.kind == "gate" and h.s > skier.s and int(h.d.get("owner", 0)) == 0 and (best == null or h.s < best.s):
+			best = h
+	if best:
+		marker.visible = true
+		marker.position = world.tr.point(best.x, best.s, 3.5 + 0.25 * sin(Time.get_ticks_msec() * 0.006))
+		marker.rotation.y += dt * 2.5
+
+
+## Настоящий прыжок идёт в замедлении; к приземлению время возвращается
+func _jump_time(real_dt: float) -> void:
+	var up := skier.height_above() if mode == "run" and world else 0.0
+	if mode != "run" or skier.grounded or skier.state != "run" or (skier.vy < 0.0 and up < 1.7) or jump_t > 1.2:
+		jump_slow = false
+	elif up > 2.0:
+		jump_slow = true
+	jump_t = 0.0 if skier.grounded else jump_t + (real_dt if jump_slow else 0.0)
+	air_slow = move_toward(air_slow, 0.42 if jump_slow else 1.0, real_dt * (3.5 if jump_slow else 4.5))
+	if jump_slow:
+		slow_t += real_dt
+	for p: GPUParticles3D in [skier.spray, skier.puff, fx.weather, fx.drift]:
+		p.speed_scale = air_slow
+	snd.music.pitch_scale = lerpf(0.86, 1.0, (air_slow - 0.42) / 0.58)
+
+
+# ------------------------------------------------------------ точность
+func accuracy() -> int:
+	var sum := 0.0
+	for q in marks:
+		sum += q
+	return int(roundf(100.0 * sum / marks.size())) if not marks.is_empty() else 100
+
+
+## Чем ближе к центру ворот, тем выше оценка; скорость не важна
+func on_precise(h: Hazard) -> void:
+	if mode != "run":
+		return
+	var e := absf(skier.x - h.x) / float(h.d.half)
+	if skier.state != "run" or skier.s - h.s > 4.0:      # проспал ворота лёжа: оценка ноль, но жизнь уже снята
+		marks.append(0.0)
+		streak = 0
+		return
+	if e > 1.12:
+		marks.append(0.0)
+		streak = 0
+		combo = 1
+		lives -= 1
+		shake = maxf(shake, 0.45)
+		snd.play("snap", -2.0, 0.7)
+		hud.pop("МИМО", Dash.ALERT, 44)
+		if lives <= 0:
+			mode = "over"
+			over_t = 0.8
+		return
+	var q := 1.0 if e < 0.25 else lerpf(0.9, 0.35, clampf((e - 0.25) / 0.85, 0.0, 1.0))
+	marks.append(q)
+	if e < 0.25:
+		perfect += 1
+		streak += 1
+		best_streak = maxi(best_streak, streak)
+		combo = mini(1 + streak / 2, 8)
+		fx.burst("coin", world.tr.point(h.x, h.s, 1.0), _vel() * 0.5)
+	else:
+		streak = 0
+		combo = 1
+	combo_t = 6.0
+	var pts := int(q * 100.0) * combo
+	score += pts
+	snd.play("gate", -4.0, 0.85 + q * 0.4)
+	var side := "левее" if skier.x > h.x else "правее"      # куда надо было
+	hud.pop("ИДЕАЛЬНО  +%d" % pts if e < 0.25 else ("Точно  +%d" % pts if e < 0.6 else "Зацепил, надо %s  +%d" % [side, pts]), Color("7dffa8") if e < 0.25 else (Dash.PAPER if e < 0.6 else Dash.ACCENT))
+
+
+# ------------------------------------------------------------ против ботов
+func _clear_bots() -> void:
+	for b in bots:
+		b.queue_free()
+	bots.clear()
+	racer_gates.clear()
+
+
+func _bots(dt: float) -> void:
+	for b in bots:
+		var from := b.s
+		if b.state == "run":
+			b.think += dt                  # решает около 20 раз в секунду, а едет каждый кадр
+			if b.think > 0.045:
+				_autopilot_for(b, b.think)
+				b.think = 0.0
+			# держатся рядом: отставший прибавляет, убежавший ждёт
+			b.speed = clampf(b.speed + clampf((skier.s - b.s) * 0.12, -7.0, 8.0) * dt, 4.0, 50.0)
+		b.tick(dt)
+		if b.state == "crash" and b._crash_t > 1.7:
+			var off := clampf(b.x - world.tr.center(b.s), -8.0, 8.0)
+			b.reset(world.tr, b.s + 3.0, 11.0)
+			b.x += off
+			b.state = "run"
+			b.invul = 1.5
+		if skier.s - b.s > 75.0:           # дальше позади трасса уже убрана
+			b.s = skier.s - 75.0
+		if b.state == "run":
+			_bot_pass(b, from)
+		if b.state == "run" and b.s >= world.tr.length:
+			b.state = "finish"
+			finished += 1
+			if mode == "run":
+				hud.pop("%s на финише" % SkiWorld.RACERS[b.racer][0], b.jacket.lightened(0.3))
+	_bump()
+
+
+## Что бот задел за этот кадр: свои ворота и препятствия
+func _bot_pass(b: Skier, from: float) -> void:
+	for h in world.each_near(from, b.s + 0.01):
+		if h.kind == "gate" and int(h.d.get("owner", 0)) == b.racer and h.s > from and h.s <= b.s:
+			if absf(b.x - h.x) < float(h.d.half) + 0.3:
+				racer_gates[b.racer] += 1
+				b.speed += 1.5
+		elif h.kind in ["tree", "rock"] and b.invul <= 0.0 and absf(b.s - h.s) < float(h.d.r) and absf(b.x - h.x) < float(h.d.r) and b.height_above() < float(h.d.h):
+			b.crash()
+			return
+
+
+## Столкновения гонщиков: расталкивает вбок, задний теряет скорость, под ракетой соперник падает
+func _bump() -> void:
+	var all: Array[Skier] = [skier]
+	all.append_array(bots)
+	for i in all.size():
+		for j in range(i + 1, all.size()):
+			var a := all[i]
+			var b := all[j]
+			if a.state != "run" or b.state != "run" or a.bump_cd > 0.0 or b.bump_cd > 0.0:
+				continue
+			if absf(a.s - b.s) > 1.5 or absf(a.x - b.x) > 1.0 or absf(a.y - b.y) > 1.5:
+				continue
+			var dir := 1.0 if a.x >= b.x else -1.0
+			var hit := 4.0 + minf(4.0, absf(a.speed - b.speed) * 0.4)
+			a.shove = dir * hit
+			b.shove = -dir * hit
+			var back := a if a.s < b.s else b
+			back.speed *= 0.86
+			a.bump_cd = 0.45
+			b.bump_cd = 0.45
+			if a == skier:
+				bumps += 1
+				shake = maxf(shake, 0.4)
+				sfx("land", 0.0, 0.8)
+				fx.burst("snow", (a.position + b.position) * 0.5 + Vector3(0, 0.6, 0), _vel() * 0.8)
+				if a.rocket_t > 0.0:
+					b.crash()
+					_add_score(200, "Снёс соперника!", Buffs.INFO.rocket.color)
+
+
+func _buff_list() -> Array:
+	var out := []
+	for q: Array in [["rocket", skier.rocket_t], ["magnet", skier.magnet_t], ["shield", 1.0 if skier.shield else 0.0]]:
+		if q[1] > 0.0 and skier.state == "run":
+			var tm: float = Buffs.INFO[q[0]].time
+			out.append([q[0], q[1] / tm if tm > 0.0 else 1.0, "%.0f с" % ceilf(q[1]) if tm > 0.0 else "1 удар"])
+	return out
+
+
+## Таблица гонки: [имя, цвет, отрыв от игрока в метрах, ворота], лидер первым
+func _standing() -> Array:
+	if bots.is_empty():
+		return []
+	var out := [[SkiWorld.RACERS[0][0], SkiWorld.RACERS[0][1], 0, racer_gates[0]]]
+	for b in bots:
+		out.append([SkiWorld.RACERS[b.racer][0], b.jacket, int(b.s - skier.s), racer_gates[b.racer]])
+	out.sort_custom(func(p: Array, q: Array) -> bool: return p[2] > q[2])
+	return out
+
+
 func _add_score(v: int, text := "", col := Color.WHITE, mult := true) -> void:
+	if game == PRECISE:                # здесь очки дают только ворота
+		return
 	var total := v * (combo if mult else 1)
 	score += total
 	if text != "":
@@ -653,9 +968,39 @@ func on_boost() -> void:
 		shake = maxf(shake, 0.25)
 
 
-func on_gate(ok: bool) -> void:
+func on_buff(kind: String) -> void:
+	var b: Dictionary = Buffs.INFO[kind]
+	match kind:
+		"rocket": skier.rocket_t = b.time
+		"magnet": skier.magnet_t = b.time
+		"shield": skier.shield = true
+	fx.burst(kind, skier.position + Vector3(0, 0.9, 0), _vel() * 0.95)
 	if mode != "run":
 		return
+	taken[kind] = int(taken.get(kind, 0)) + 1
+	snd.play("boost", -1.0, {"rocket": 0.7, "magnet": 1.15, "shield": 1.4}[kind])
+	shake = maxf(shake, 0.4 if kind == "rocket" else 0.15)
+	hud.pop("%s: %s" % [b.name, b.hint], (b.color as Color).lightened(0.25), 36)
+
+
+func on_ring(p: Vector3) -> void:
+	if mode != "run":
+		return
+	air_gates += 1
+	skier.boost_t = maxf(skier.boost_t, 0.5)
+	fx.burst("ring", p, _vel() * 0.7)
+	snd.play("gate", -2.0, 1.2)
+	shake = maxf(shake, 0.15)
+	_add_score(150, "Воздушные ворота", Color("38e0ff"))
+
+
+func on_gate(ok: bool, own := false) -> void:
+	if mode != "run":
+		return
+	if own and ok:
+		racer_gates[0] += 1
+	elif own:
+		hud.pop("Мимо своих ворот", Dash.ALERT, 26)
 	if ok:
 		gates += 1
 		energy = minf(1.0, energy + 0.08)
@@ -684,7 +1029,18 @@ func on_quake(p: Vector3) -> void:
 func on_hit(text: String, kind: String) -> void:
 	if mode != "run" or skier.state != "run" or (skier.invul > 0.0 and kind != "out"):
 		return
+	if skier.rocket_t > 0.0 and kind != "out":
+		return
 	crash_log[text] = int(crash_log.get(text, 0)) + 1
+	if skier.shield and kind != "out":
+		skier.shield = false
+		skier.invul = 1.2
+		skier.buffs.shatter()
+		shake = maxf(shake, 0.5)
+		fx.burst("shield", skier.position + Vector3(0, 0.9, 0), _vel() * 0.9)
+		snd.play("snap", 0.0, 1.4)
+		hud.pop("ЩИТ РАЗБИТ — УДАР ОТРАЖЁН", Buffs.INFO.shield.color)
+		return
 	if god and kind != "out":
 		skier.invul = 1.5
 		return
@@ -706,6 +1062,8 @@ func _vel() -> Vector3:
 
 
 func _took_off() -> void:
+	if test and world.tr.powder(skier.s) > 0.3:
+		hops += 1
 	if mode == "run":
 		snd.play("jump", -8.0, randf_range(0.9, 1.1))
 
@@ -787,7 +1145,7 @@ func _avalanche(dt: float) -> void:
 			b.scale = Vector3.ONE * p.z
 			b.rotation = Vector3(-ph * 2.0, p.x, 0)
 	shake = maxf(shake, clampf(1.0 - gap / 60.0, 0.0, 1.0) * 0.4)
-	if gap < 2.0 and skier.state == "run" and skier.invul <= 0.0:
+	if gap < 2.0 and skier.state == "run" and skier.invul <= 0.0 and skier.rocket_t <= 0.0:
 		on_hit("Накрыло!", "avalanche")
 		_end_avalanche()
 	elif skier.s > ava_end or skier.s > tr.length - 40.0:
@@ -812,8 +1170,10 @@ func _cam_target() -> Array[Vector3]:
 		f = f.rotated(Vector3.UP, cam_test)
 		return [skier.position - f * 3.0 + Vector3(0, 1.5, 0), skier.position + Vector3(0, 0.8, 0)]
 	var p := skier.position - f * (6.2 + fast * 1.6) + Vector3(0, 2.7 + fast * 0.5 + pull * 0.8, 0)
+	if game == PRECISE:                # склон круче: камера выше и смотрит вниз, на ворота
+		p.y += 4.6
 	p.y = maxf(p.y, tr.ground(p.x, -p.z) + 1.5)
-	return [p, skier.position + f * 7.0 + Vector3(0, 0.6 + minf(0.0, tr.ground(skier.x, skier.s) - skier.y) * 0.25, 0)]
+	return [p, skier.position + f * 7.0 + Vector3(0, (-5.2 if game == PRECISE else 0.6) + minf(0.0, tr.ground(skier.x, skier.s) - skier.y) * 0.25, 0)]
 
 
 func _snap_cam() -> void:
@@ -838,7 +1198,7 @@ func _camera(dt: float) -> void:
 	if cam.position.distance_to(cam_look) > 0.1:
 		cam.look_at(cam_look + j * 0.5)
 	cam.rotate_object_local(Vector3.BACK, -skier.carve * 0.05 * clampf(skier.speed / 25.0, 0, 1))
-	var tf := 66.0 + clampf(skier.speed / 45.0, 0, 1) * 22.0 + (8.0 if skier.turbo or skier.boost_t > 0.0 else 0.0)
+	var tf := 66.0 + clampf(skier.speed / 45.0, 0, 1) * 22.0 + (8.0 if skier.turbo or skier.boost_t > 0.0 else 0.0) + (14.0 if skier.rocket_t > 0.0 else 0.0) - (1.0 - air_slow) * 14.0
 	cam.fov = lerpf(cam.fov, tf, 1.0 - exp(-dt * 4.0))
 	cam.h_offset = lerpf(cam.h_offset, -2.5 if mode == "menu" else (-1.8 if mode == "result" else 0.0), 1.0 - exp(-dt * 5.0))
 	RenderingServer.global_shader_parameter_set("haze_y", skier.position.y)
@@ -865,7 +1225,10 @@ func _update_hud() -> void:
 	da.combo = combo
 	da.combo_left = combo_t / 6.0
 	da.lives = maxi(0, lives)
-	da.lives_max = skier.rd.lives
+	da.lives_max = 5 if game == PRECISE else int(skier.rd.lives)
+	da.accuracy = accuracy() if game == PRECISE else -1
+	da.buffs = _buff_list()
+	da.racers = _standing()
 	da.speed = skier.speed * 3.6
 	da.energy = energy
 	da.turbo = skier.turbo
@@ -874,13 +1237,38 @@ func _update_hud() -> void:
 	da.chase = maxf(0.0, skier.s - ava_s) if ava_on else -1.0
 	da.chase_name = "ОБВАЛ" if th.prop in ["dead", "cactus"] else "ЛАВИНА"
 	var fr := clampf(1.0 - (skier.s - ava_s - 4.0) / 30.0, 0.0, 1.0) if ava_on else 0.0
-	hud.effect(clampf((skier.speed - 24.0) / 16.0, 0.0, 1.0) + (0.5 if skier.turbo or skier.boost_t > 0.0 else 0.0), fr, (th.snow as Color).lightened(0.3))
+	hud.effect(clampf((skier.speed - 24.0) / 16.0, 0.0, 1.0) + (0.5 if skier.turbo or skier.boost_t > 0.0 or skier.rocket_t > 0.0 else 0.0), fr, (th.snow as Color).lightened(0.3))
 
 
 # ------------------------------------------------------------ автопилот
 func _autopilot(dt: float) -> void:
+	_autopilot_for(skier, dt)
+
+
+## Режим «Точность»: держит умеренную скорость и целится в центр следующих ворот
+func _autopilot_precise(k: Skier) -> void:
 	var tr := world.tr
-	var k := skier
+	var gx := tr.center(k.s + 20.0)
+	var gs := k.s + 20.0
+	for h in world.each_near(k.s, k.s + 60.0):
+		if h.kind == "gate" and h.s > k.s + 1.0:
+			gx = h.x
+			gs = h.s
+			break
+	var want := atan2(gx - k.x, gs - k.s) - atan(tr.heading(k.s))
+	k.in_steer = clampf(want / float(k.rd.angle), -1.0, 1.0)
+	k.in_brake = k.speed > 15.0
+	k.in_tuck = false
+	k.in_flip = 0.0
+	k.in_drift = 0.0
+	k.in_grab = false
+
+
+func _autopilot_for(k: Skier, dt: float) -> void:
+	var tr := world.tr
+	if game == PRECISE:
+		_autopilot_precise(k)
+		return
 	var look := maxf(26.0, k.speed * 1.5)
 	var near := world.each_near(k.s, k.s + look)
 	var solid := world.solids_near(k.s, k.s + look)
@@ -918,10 +1306,10 @@ func _autopilot(dt: float) -> void:
 				"ramp":
 					c -= 6.0 if dx < float(h.d.half) - 0.8 else 0.0
 					c += 12.0 if absf(dx - float(h.d.half)) < 0.8 else 0.0
-				"coin", "boost":
-					c -= 1.2 if dx < 1.2 else 0.0
+				"coin", "boost", "buff":
+					c -= 1.2 if dx < 1.2 and k.racer == 0 else 0.0
 				"gate":
-					c -= 5.0 if dx < 1.6 else 0.0
+					c -= 7.0 if dx < 1.6 and int(h.d.get("owner", 0)) == k.racer else 0.0
 		for q: Vector4 in solid:
 			if absf(o + tr.center(q.y) - q.x) < q.z + 1.0:
 				c += 25.0
@@ -943,11 +1331,11 @@ func _autopilot(dt: float) -> void:
 	# перепрыгиваем бревно и провал
 	for h in near:
 		var ds := h.s - k.s
-		if k.grounded and ds > 0.0 and ds < k.speed * 0.24 + 1.0 and ai_wait <= 0.0:
+		if k.grounded and ds > 0.0 and ds < k.speed * 0.24 + 1.0 and k.ai_wait <= 0.0:
 			if (h.kind == "log" and h.t > 0.0) or (h.kind == "pit" and absf(k.x - h.x) < float(h.d.w) * 0.5 + 0.5):
 				k.in_jump = true
-				ai_wait = 0.5
-	ai_wait -= dt
+				k.ai_wait = 0.5
+	k.ai_wait -= dt
 
 
 # ------------------------------------------------------------ самопроверка
@@ -975,6 +1363,13 @@ func _test_keys() -> void:
 
 func _test_tick(real_dt: float) -> void:
 	frames += 1
+	if give != "" and mode == "run" and skier.state == "run":
+		skier.rocket_t = 2.0 if "rocket" in give else skier.rocket_t
+		skier.magnet_t = 6.0 if "magnet" in give else skier.magnet_t
+		skier.shield = skier.shield or "shield" in give
+	if mode == "run" and world.tr.powder(skier.s) > 0.3:
+		soft_t += real_dt
+		soft_air += 0.0 if skier.grounded else real_dt
 	if keys:
 		_test_keys()
 	var el := (Time.get_ticks_msec() - real0) / 1000.0
@@ -1023,5 +1418,6 @@ func _test_tick(real_dt: float) -> void:
 				bad += int(q > 34.0)
 			meter.sort()
 			print("PERF fps=%.0f p99=%.0fms worst=%.0fms slow_frames=%d/%d load=%dms" % [1000.0 * meter.size() / sum, meter[int(meter.size() * 0.99)], meter[-1], bad, meter.size(), real0])
+		print("GAME game=%d acc=%d perfect=%d/%d miss=%d racer_gates=%s finished=%d place=%d air_gates=%d buffs=%s bumps=%d slow_t=%.1f soft_hops=%d soft_air=%.1f/%.1f" % [game, accuracy(), perfect, marks.size(), marks.count(0.0), racer_gates, finished, place, air_gates, taken, bumps, slow_t, hops, soft_air, soft_t])
 		print("TEST ride=%d theme=%d seed=%d mode=%s s=%.0f t=%.1f top=%.0f score=%d lives=%d coins=%d tricks=%d gates=%d air=%.2f fps=%.0f min=%.0f crashes=%s" % [ride, theme_i, seed_v, mode, skier.s, run_t, top_speed * 3.6, int(score), lives, coins, tricks, gates, best_air, frames / maxf(el, 0.01), fps_min, crash_log])
 		get_tree().quit()

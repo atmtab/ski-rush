@@ -6,7 +6,7 @@ signal start_pressed
 signal theme_changed(i: int)
 signal seed_changed(v: int)
 signal ride_changed(i: int)
-signal endless_changed(on: bool)
+signal game_changed(i: int)
 signal quality_changed(i: int)
 signal menu_pressed
 signal resume_pressed
@@ -23,7 +23,7 @@ var cards: Array[Pick] = []
 var rides: Array[Pick] = []
 var stats: Array[ProgressBar] = []
 var seed_e: LineEdit
-var endless_b: CheckButton
+var games: Array[Button] = []
 var quality_o: OptionButton
 var desc_l: Label
 var ride_l: Label
@@ -40,7 +40,7 @@ static func face(width: int, weight: int) -> SystemFont:
 	var k := Vector2i(width, weight)
 	if not _faces.has(k):
 		var f := SystemFont.new()
-		f.font_names = PackedStringArray(["Bahnschrift", "Segoe UI", "Arial"])
+		f.font_names = PackedStringArray(["Bahnschrift", "Segoe UI", "Noto Sans", "Arial"])
 		f.font_stretch = width
 		f.font_weight = weight
 		f.generate_mipmaps = true
@@ -169,6 +169,10 @@ func _shade(root: Control) -> void:
 	root.add_child(r)
 
 
+const GAMES: Array[Array] = [["Спуск", ""], ["Без финиша", "Трасса не кончается. Сколько продержишься?"],
+	["Против ботов", "Двое соперников, толчки и ворота своего цвета у каждого."], ["Точность", "Отвесная гора. Скорость не важна: проходи по центру ворот."]]
+
+
 func _build_menu() -> void:
 	_shade(menu)
 	var v := VBoxContainer.new()
@@ -222,6 +226,21 @@ func _build_menu() -> void:
 	var sp := Control.new()
 	sp.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	v.add_child(sp)
+	var gr := HBoxContainer.new()
+	gr.add_theme_constant_override("separation", 6)
+	v.add_child(gr)
+	for i in GAMES.size():
+		var b := Button.new()
+		b.text = GAMES[i][0]
+		b.toggle_mode = true
+		b.focus_mode = Control.FOCUS_NONE
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.add_theme_stylebox_override("pressed", _box(Color(Dash.ACCENT, 0.85)))
+		b.add_theme_stylebox_override("hover_pressed", _box(Dash.ACCENT))
+		b.pressed.connect(func() -> void: game_changed.emit(i))
+		gr.add_child(b)
+		games.append(b)
+	_gap(v, 8)
 	var r2 := HBoxContainer.new()
 	r2.add_theme_constant_override("separation", 8)
 	v.add_child(r2)
@@ -238,11 +257,14 @@ func _build_menu() -> void:
 	rb.focus_mode = Control.FOCUS_NONE
 	rb.pressed.connect(func() -> void: seed_changed.emit(randi_range(1, 999999)))
 	r2.add_child(rb)
-	endless_b = CheckButton.new()
-	endless_b.text = "Без финиша"
-	endless_b.focus_mode = Control.FOCUS_NONE
-	endless_b.toggled.connect(func(on: bool) -> void: endless_changed.emit(on))
-	r2.add_child(endless_b)
+	var gap := Control.new()
+	gap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	r2.add_child(gap)
+	var ex := Button.new()
+	ex.text = "Выход"
+	ex.focus_mode = Control.FOCUS_NONE
+	ex.pressed.connect(func() -> void: get_tree().quit())
+	r2.add_child(ex)
 	_gap(v, 10)
 	var go := _primary("Поехали")
 	go.custom_minimum_size = Vector2(0, 62)
@@ -416,6 +438,13 @@ func big(text: String, col := Dash.PAPER) -> void:
 	tw.tween_property(big_l, "scale", Vector2.ONE, 0.25).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 	tw.tween_interval(0.42)
 	tw.tween_property(big_l, "modulate:a", 0.0, 0.2)
+
+
+func select_game(i: int) -> void:
+	for j in games.size():
+		games[j].set_pressed_no_signal(j == i)
+	if i > 0:
+		desc_l.text = GAMES[i][1]
 
 
 func effect(speed: float, frost: float, tint: Color) -> void:

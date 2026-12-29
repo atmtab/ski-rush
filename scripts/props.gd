@@ -9,14 +9,10 @@ static var _tex := {}
 static var _ice: ShaderMaterial
 
 
-## Упакованная текстура с мип-уровнями (лежит в textures/, создаётся tools/make_textures.py)
+## Упакованная текстура (мип-уровни готовит импорт; лежит в textures/, создаётся tools/make_textures.py)
 static func texture(n: String) -> Texture2D:
 	if not _tex.has(n):
-		var img: Image = (load("res://textures/%s.png" % n) as Texture2D).get_image()
-		if img.is_compressed():
-			img.decompress()
-		img.generate_mipmaps()
-		_tex[n] = ImageTexture.create_from_image(img)
+		_tex[n] = load("res://textures/%s.png" % n)
 	return _tex[n]
 
 
